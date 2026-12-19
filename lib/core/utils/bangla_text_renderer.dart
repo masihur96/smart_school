@@ -2,9 +2,38 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
+
+class BanglaTextSpec {
+  final String text;
+  final double fontSize;
+  final bool bold;
+  final Color color;
+  final pw.TextAlign textAlign;
+  final double maxWidth;
+
+  const BanglaTextSpec(
+    this.text, {
+    this.fontSize = 10.0,
+    this.bold = false,
+    this.color = Colors.black,
+    this.textAlign = pw.TextAlign.left,
+    this.maxWidth = 500.0,
+  });
+}
+
+class _RenderedBanglaText {
+  final Uint8List bytes;
+  final double logicalWidth;
+  final double logicalHeight;
+
+  const _RenderedBanglaText(
+    this.bytes,
+    this.logicalWidth,
+    this.logicalHeight,
+  );
+}
 
 /// Renders Bengali (Bangla) text correctly inside PDF documents.
 ///
@@ -25,15 +54,41 @@ class BanglaTextRenderer {
   static bool hasBengali(String text) =>
       text.runes.any((r) => r >= 0x0980 && r <= 0x09FF);
 
+  static ui.TextAlign _toUiAlign(pw.TextAlign align) {
+    switch (align) {
+      case pw.TextAlign.center:
+        return ui.TextAlign.center;
+      case pw.TextAlign.right:
+        return ui.TextAlign.right;
+      case pw.TextAlign.justify:
+        return ui.TextAlign.justify;
+      case pw.TextAlign.left:
+      case pw.TextAlign.start:
+        return ui.TextAlign.left;
+      case pw.TextAlign.end:
+        return ui.TextAlign.right;
+    }
+  }
+
+  static int _pdfColorToArgb(PdfColor color) {
+    final a = (color.alpha * 255).round().clamp(0, 255);
+    final r = (color.red * 255).round().clamp(0, 255);
+    final g = (color.green * 255).round().clamp(0, 255);
+    final b = (color.blue * 255).round().clamp(0, 255);
+    return (a << 24) | (r << 16) | (g << 8) | b;
+  }
+
   // ─── Core renderer ────────────────────────────────────────────────────────
 
-  /// Renders [text] through Flutter's shaping engine and returns PNG bytes.
+  /// Renders [text] through Flutter's shaping engine and returns PNG bytes
+  /// along with its logical dimensions.
   /// [pixelRatio] controls output resolution — 3.0 ≈ 300 DPI quality.
-  static Future<Uint8List?> renderToImageBytes(
+  static Future<_RenderedBanglaText?> _renderWithSize(
     String text, {
     double fontSize = 10.0,
     bool bold = false,
     Color color = Colors.black,
+    pw.TextAlign textAlign = pw.TextAlign.left,
     double maxWidth = 800.0,
     double pixelRatio = 3.0,
   }) async {
@@ -44,10 +99,11 @@ class BanglaTextRenderer {
 
       // Using the bundled offline font to ensure perfect Bangla rendering
       // without needing an active internet connection to download Google Fonts.
-      final fontFamily = 'NotoSansBengali';
+      const fontFamily = 'NotoSansBengali';
 
       final paragraphStyle = ui.ParagraphStyle(
         textDirection: ui.TextDirection.ltr,
+        textAlign: _toUiAlign(textAlign),
         fontFamily: fontFamily,
         fontSize: scaledFontSize,
         fontWeight: bold ? ui.FontWeight.bold : ui.FontWeight.normal,
@@ -78,6 +134,12 @@ class BanglaTextRenderer {
         Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()),
       );
 
+      // Re-layout to tight width when centered/right-aligned so alignment
+      // is preserved within the tight image bounds.
+      if (textAlign != pw.TextAlign.left && w < scaledMaxWidth) {
+        paragraph.layout(ui.ParagraphConstraints(width: w.toDouble()));
+      }
+
       canvas.drawParagraph(paragraph, const Offset(3, 3));
       paragraph.dispose();
 
@@ -87,10 +149,33 @@ class BanglaTextRenderer {
           await image.toByteData(format: ui.ImageByteFormat.png);
       image.dispose();
 
-      return byteData?.buffer.asUint8List();
+      final bytes = byteData?.buffer.asUint8List();
+      if (bytes == null) return null;
+      return _RenderedBanglaText(bytes, w / pixelRatio, h / pixelRatio);
     } catch (_) {
       return null;
     }
+  }
+
+  /// Renders [text] through Flutter's shaping engine and returns PNG bytes.
+  /// [pixelRatio] controls output resolution — 3.0 ≈ 300 DPI quality.
+  static Future<Uint8List?> renderToImageBytes(
+    String text, {
+    double fontSize = 10.0,
+    bool bold = false,
+    Color color = Colors.black,
+    double maxWidth = 800.0,
+    double pixelRatio = 3.0,
+  }) async {
+    final res = await _renderWithSize(
+      text,
+      fontSize: fontSize,
+      bold: bold,
+      color: color,
+      maxWidth: maxWidth,
+      pixelRatio: pixelRatio,
+    );
+    return res?.bytes;
   }
 
   // ─── pw.Widget helpers ────────────────────────────────────────────────────
@@ -153,6 +238,18 @@ class BanglaTextRenderer {
   /// Call [preRenderBatchToGlobal] before building the PDF, then use [cachedWidget].
   static final Map<String, Uint8List?> _globalCache = {};
 
+  /// Style-aware cache keyed by text, fontSize, bold, color, and alignment.
+  static final Map<String, _RenderedBanglaText?> _styledCache = {};
+
+  static String _styleKey(
+    String text, {
+    required double fontSize,
+    required bool bold,
+    required int colorArgb,
+    required pw.TextAlign textAlign,
+  }) =>
+      '$text|${fontSize.toStringAsFixed(1)}|${bold ? 1 : 0}|$colorArgb|${textAlign.index}';
+
   /// Synchronous widget from pre-rendered bytes (use after [preRenderBatch]).
   static pw.Widget fromBytes(
     Uint8List? bytes,
@@ -177,14 +274,16 @@ class BanglaTextRenderer {
             ),
       );
     }
+    final effectiveFontSize = style?.fontSize ?? fontSize;
+    final lineCount = '\n'.allMatches(fallbackText).length + 1;
     return pw.Image(
       pw.MemoryImage(bytes),
-      height: fontSize * 1.6,
+      height: effectiveFontSize * 1.45 * lineCount,
       fit: pw.BoxFit.contain,
     );
   }
 
-  /// Synchronous widget using the global cache (use after [preRenderBatchToGlobal]).
+  /// Synchronous widget using the global or style-aware cache.
   static pw.Widget cachedWidget(
     String text, {
     double fontSize = 10.0,
@@ -194,6 +293,32 @@ class BanglaTextRenderer {
     PdfColor? color,
     int? maxLines,
   }) {
+    if (hasBengali(text)) {
+      final effectiveFontSize = style?.fontSize ?? fontSize;
+      final effectiveBold =
+          style != null ? (style.fontWeight == pw.FontWeight.bold) : bold;
+      final effectivePdfColor = style?.color ?? color;
+      final colorArgb = effectivePdfColor != null
+          ? _pdfColorToArgb(effectivePdfColor)
+          : 0xFF000000;
+
+      final key = _styleKey(
+        text,
+        fontSize: effectiveFontSize,
+        bold: effectiveBold,
+        colorArgb: colorArgb,
+        textAlign: textAlign,
+      );
+      final styled = _styledCache[key];
+      if (styled != null) {
+        return pw.Image(
+          pw.MemoryImage(styled.bytes),
+          height: styled.logicalHeight,
+          fit: pw.BoxFit.contain,
+        );
+      }
+    }
+
     return fromBytes(
       _globalCache[text],
       text,
@@ -204,6 +329,43 @@ class BanglaTextRenderer {
       color: color,
       maxLines: maxLines,
     );
+  }
+
+  /// Pre-renders a batch of styled strings in parallel into [_styledCache].
+  static Future<void> preRenderStyledBatch(
+    Iterable<BanglaTextSpec> specs,
+  ) async {
+    final Map<String, BanglaTextSpec> unique = {};
+    for (final spec in specs) {
+      if (spec.text.trim().isEmpty || !hasBengali(spec.text)) continue;
+      final key = _styleKey(
+        spec.text,
+        fontSize: spec.fontSize,
+        bold: spec.bold,
+        colorArgb: spec.color.toARGB32(),
+        textAlign: spec.textAlign,
+      );
+      unique.putIfAbsent(key, () => spec);
+    }
+
+    final entries = await Future.wait(
+      unique.entries.map((e) async {
+        final s = e.value;
+        final rendered = await _renderWithSize(
+          s.text,
+          fontSize: s.fontSize,
+          bold: s.bold,
+          color: s.color,
+          textAlign: s.textAlign,
+          maxWidth: s.maxWidth,
+        );
+        return MapEntry(e.key, rendered);
+      }),
+    );
+
+    for (final entry in entries) {
+      _styledCache[entry.key] = entry.value;
+    }
   }
 
   /// Pre-renders a batch of strings in parallel and stores them in the global cache.

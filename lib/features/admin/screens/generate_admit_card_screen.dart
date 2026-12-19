@@ -274,6 +274,8 @@ class _GenerateAdmitCardScreenState extends State<GenerateAdmitCardScreen> {
 
     final fontRegFuture = safeOfflineFont('assets/fonts/NotoSansBengali-Regular.ttf');
     final fontBoldFuture = safeOfflineFont('assets/fonts/NotoSansBengali-Bold.ttf');
+    final latinRegFuture = safeFont(PdfGoogleFonts.notoSansRegular());
+    final latinBoldFuture = safeFont(PdfGoogleFonts.notoSansBold());
     final signatureFontFuture = safeFont(PdfGoogleFonts.dancingScriptBold());
     final logoFuture = safeImage(schoolLogoUrl);
 
@@ -292,6 +294,8 @@ class _GenerateAdmitCardScreenState extends State<GenerateAdmitCardScreen> {
     final allResults = await Future.wait<Object?>([
       fontRegFuture,
       fontBoldFuture,
+      latinRegFuture,
+      latinBoldFuture,
       signatureFontFuture,
       logoFuture,
       ...avatarFutures,
@@ -299,11 +303,13 @@ class _GenerateAdmitCardScreenState extends State<GenerateAdmitCardScreen> {
 
     final fontReg = allResults[0] as pw.Font?;
     final fontBold = allResults[1] as pw.Font?;
-    final signatureFont = allResults[2] as pw.Font?;
-    final schoolLogo = allResults[3] as pw.ImageProvider?;
+    final latinReg = allResults[2] as pw.Font?;
+    final latinBold = allResults[3] as pw.Font?;
+    final signatureFont = allResults[4] as pw.Font?;
+    final schoolLogo = allResults[5] as pw.ImageProvider?;
     final Map<String, pw.ImageProvider> avatars = {};
     for (var i = 0; i < studentIds.length; i++) {
-      final img = allResults[4 + i] as pw.ImageProvider?;
+      final img = allResults[6 + i] as pw.ImageProvider?;
       if (img != null) avatars[studentIds[i]] = img;
     }
 
@@ -321,31 +327,175 @@ class _GenerateAdmitCardScreenState extends State<GenerateAdmitCardScreen> {
         ..sort((a, b) => a.date.compareTo(b.date));
     }
 
-    // ── Pre-render all strings that may contain Bengali ──────────────────────
+    // ── Pre-render all strings that may contain Bengali (with exact styles) ─
+    final styledSpecs = <BanglaTextSpec>[];
+    void addAllVariants(
+      String text, {
+      List<double> fontSizes = const [8, 9, 10, 11, 13, 14, 16],
+      List<Color> colors = const [Colors.black],
+      pw.TextAlign textAlign = pw.TextAlign.left,
+    }) {
+      if (text.trim().isEmpty || !BanglaTextRenderer.hasBengali(text)) return;
+      for (final fs in fontSizes) {
+        for (final c in colors) {
+          styledSpecs.add(BanglaTextSpec(
+            text,
+            fontSize: fs,
+            bold: false,
+            color: c,
+            textAlign: textAlign,
+            maxWidth: 400,
+          ));
+          styledSpecs.add(BanglaTextSpec(
+            text,
+            fontSize: fs,
+            bold: true,
+            color: c,
+            textAlign: textAlign,
+            maxWidth: 400,
+          ));
+        }
+      }
+    }
+
+    final examNameUpper = widget.exam.name.toUpperCase();
+    final schoolNameUpper = schoolName.toUpperCase();
+    final issuedBySchool = 'Issued by $schoolName';
+    final modernFooter =
+        '$schoolName  |  Issued ${DateFormat('dd MMM yyyy').format(DateTime.now())}';
+
+    addAllVariants(
+      schoolName,
+      fontSizes: const [7, 10, 12, 13, 16],
+      colors: const [Colors.black, Colors.white],
+      textAlign: pw.TextAlign.center,
+    );
+    addAllVariants(
+      schoolNameUpper,
+      fontSizes: const [7, 13, 14, 16],
+      colors: const [Colors.black, Colors.white],
+      textAlign: pw.TextAlign.center,
+    );
+    addAllVariants(
+      schoolAddress,
+      fontSizes: const [8, 8.5, 9, 10],
+      colors: const [Colors.black, Colors.white, Color(0xFFC5CAE9), Color(0xFF616161)],
+      textAlign: pw.TextAlign.center,
+    );
+    addAllVariants(
+      widget.exam.name,
+      fontSizes: const [5.5, 8.5, 10, 13, 14],
+      colors: const [Colors.black, Colors.white],
+      textAlign: pw.TextAlign.center,
+    );
+    addAllVariants(
+      examNameUpper,
+      fontSizes: const [8.5, 11, 13, 14],
+      colors: const [Colors.black, Colors.white],
+      textAlign: pw.TextAlign.center,
+    );
+    addAllVariants(_topInstruction, fontSizes: const [5.5, 8, 9, 10], textAlign: pw.TextAlign.center);
+    addAllVariants(signatoryName, fontSizes: const [10, 14, 20]);
+    addAllVariants(issuedBySchool, fontSizes: const [8, 9]);
+    addAllVariants(modernFooter, fontSizes: const [8, 9]);
+
     final strings = <String>{
       schoolName,
+      schoolNameUpper,
       schoolAddress,
       widget.exam.name,
+      examNameUpper,
       resolvedClassName,
       resolvedSectionName,
+      '$resolvedClassName - $resolvedSectionName',
+      '$resolvedClassName  -  $resolvedSectionName',
       _topInstruction,
       signatoryName,
+      issuedBySchool,
+      modernFooter,
     };
+
     for (final student in _currentStudents) {
-      if (student.className?.isNotEmpty == true) strings.add(student.className!);
-      if (student.sectionName?.isNotEmpty == true) strings.add(student.sectionName!);
-      strings.add(student.user?.name ?? 'Unknown');
-      strings.add(student.rollId);
+      final cn = student.className?.isNotEmpty == true
+          ? student.className!
+          : resolvedClassName;
+      final sn = student.sectionName?.isNotEmpty == true
+          ? student.sectionName!
+          : resolvedSectionName;
+      final sName = student.user?.name ?? 'Unknown';
+      final combinedDash = '$cn - $sn';
+      final combinedWideDash = '$cn  -  $sn';
+      final phoneText =
+          'Ph: ${student.guardianContact.isNotEmpty ? student.guardianContact : (student.user?.phone ?? 'N/A')}';
+
+      strings.addAll([
+        cn,
+        sn,
+        combinedDash,
+        combinedWideDash,
+        sName,
+        student.rollId,
+        phoneText,
+        student.guardianContact,
+      ]);
+
+      addAllVariants(cn, fontSizes: const [8, 9.5, 10, 11]);
+      addAllVariants(sn, fontSizes: const [8, 9.5, 10, 11]);
+      addAllVariants(combinedDash, fontSizes: const [7, 8, 9.5, 10, 11]);
+      addAllVariants(combinedWideDash, fontSizes: const [8, 9.5, 10, 11]);
+      addAllVariants(
+        sName,
+        fontSizes: const [8.5, 9.5, 10, 11, 14],
+        colors: const [Colors.black, Color(0xFF303F9F)],
+      );
+      if (sName.isNotEmpty) {
+        addAllVariants(sName[0].toUpperCase(), fontSizes: const [18, 32]);
+      }
+      addAllVariants(student.rollId, fontSizes: const [7, 9, 9.5, 10]);
+
       final subs = subjectsForStudent(student);
+      final Map<String, List<ExamAssignment>> grouped = {};
       for (final s in subs) {
         strings.add(s.subjectName);
+        addAllVariants(s.subjectName, fontSizes: const [5, 7.5, 8.5, 9, 10]);
+        final key = DateFormat('yyyy-MM-dd').format(s.date);
+        grouped.putIfAbsent(key, () => []).add(s);
+      }
+      for (final group in grouped.values) {
+        _sortAssignmentsByTime(group);
+        final lines = _formatHalfPageSubjectLines(group);
+        strings.add(lines);
+        addAllVariants(
+          lines,
+          fontSizes: const [7.5, 8.5],
+          colors: const [Colors.black, Color(0xFF212121)],
+        );
       }
     }
     strings.removeWhere((s) => s.trim().isEmpty);
-    await BanglaTextRenderer.preRenderBatchToGlobal(strings, fontSize: 10, maxWidth: 400);
+    await Future.wait([
+      BanglaTextRenderer.preRenderBatchToGlobal(strings, fontSize: 10, maxWidth: 400),
+      BanglaTextRenderer.preRenderStyledBatch(styledSpecs),
+    ]);
 
-    // ── Create document ───
-    final pdf = pw.Document();
+    // ── Create document with Latin + Bengali fallback fonts ───────────────
+    final fallbackFonts = <pw.Font>[
+      if (fontReg != null) fontReg,
+      if (fontBold != null) fontBold,
+    ];
+    final pdf = pw.Document(
+      theme: (latinReg != null && latinBold != null)
+          ? pw.ThemeData.withFont(
+              base: latinReg,
+              bold: latinBold,
+              fontFallback: fallbackFonts,
+            )
+          : (fallbackFonts.isNotEmpty
+              ? pw.ThemeData.base().copyWith(
+                  defaultTextStyle: pw.TextStyle(fontFallback: fallbackFonts),
+                )
+              : null),
+    );
 
 
     // ── HALF-PAGE: 2 cards per A4 page ──────────────────────────────────────
@@ -688,7 +838,7 @@ class _GenerateAdmitCardScreenState extends State<GenerateAdmitCardScreen> {
               if (widget.exam.startDate != null) ...[
                 pw.SizedBox(height: 4),
                 BanglaTextRenderer.cachedWidget(
-                  '${DateFormat('dd MMM yyyy').format(widget.exam.startDate!)}  –  ${DateFormat('dd MMM yyyy').format(widget.exam.endDate ?? widget.exam.startDate!)}',
+                  '${DateFormat('dd MMM yyyy').format(widget.exam.startDate!)}  -  ${DateFormat('dd MMM yyyy').format(widget.exam.endDate ?? widget.exam.startDate!)}',
                   style: const pw.TextStyle(
                     fontSize: 9.5,
                     color: PdfColors.grey700,
@@ -788,7 +938,7 @@ class _GenerateAdmitCardScreenState extends State<GenerateAdmitCardScreen> {
                           pw.Expanded(
                             child: _classicField(
                               'Class / Section',
-                              '$className  –  $sectionName',
+                              '$className  -  $sectionName',
                               primary: primary,
                               big: true,
                             ),
@@ -1253,7 +1403,7 @@ class _GenerateAdmitCardScreenState extends State<GenerateAdmitCardScreen> {
                   if (widget.exam.startDate != null) ...[
                     pw.SizedBox(height: 4),
                     BanglaTextRenderer.cachedWidget(
-                      '${DateFormat('dd MMM yyyy').format(widget.exam.startDate!)}  –  ${DateFormat('dd MMM yyyy').format(widget.exam.endDate ?? widget.exam.startDate!)}',
+                      '${DateFormat('dd MMM yyyy').format(widget.exam.startDate!)}  -  ${DateFormat('dd MMM yyyy').format(widget.exam.endDate ?? widget.exam.startDate!)}',
                       style: const pw.TextStyle(
                         fontSize: 9.5,
                         color: PdfColors.grey700,
@@ -1803,7 +1953,7 @@ class _GenerateAdmitCardScreenState extends State<GenerateAdmitCardScreen> {
                     if (widget.exam.startDate != null) ...[
                       pw.SizedBox(height: 4),
                       BanglaTextRenderer.cachedWidget(
-                        '${DateFormat('dd MMM yyyy').format(widget.exam.startDate!)}  –  ${DateFormat('dd MMM yyyy').format(widget.exam.endDate ?? widget.exam.startDate!)}',
+                        '${DateFormat('dd MMM yyyy').format(widget.exam.startDate!)}  -  ${DateFormat('dd MMM yyyy').format(widget.exam.endDate ?? widget.exam.startDate!)}',
                         style: const pw.TextStyle(
                           fontSize: 9.5,
                           color: PdfColors.grey700,
@@ -2084,6 +2234,39 @@ class _GenerateAdmitCardScreenState extends State<GenerateAdmitCardScreen> {
   // ═══════════════════════════════════════════════════════════════════════════
   // TEMPLATE 5 - HALF PAGE (2 cards per A4 page)
   // ═══════════════════════════════════════════════════════════════════════════
+
+  static String _formatHalfPageTime(String? raw) {
+    if (raw == null || raw.isEmpty) return '';
+    final dt = DateTime.tryParse(raw);
+    if (dt != null) return DateFormat('h:mm a').format(dt);
+    return raw;
+  }
+
+  static void _sortAssignmentsByTime(List<ExamAssignment> items) {
+    items.sort((a, b) {
+      if (a.startTime == null && b.startTime == null) return 0;
+      if (a.startTime == null) return 1;
+      if (b.startTime == null) return -1;
+
+      final dtA = DateTime.tryParse(a.startTime!);
+      final dtB = DateTime.tryParse(b.startTime!);
+
+      if (dtA != null && dtB != null) {
+        return dtA.compareTo(dtB);
+      }
+      return a.startTime!.compareTo(b.startTime!);
+    });
+  }
+
+  static String _formatHalfPageSubjectLines(List<ExamAssignment> items) {
+    return items
+        .map((a) {
+          final start = _formatHalfPageTime(a.startTime);
+          return start.isNotEmpty ? '${a.subjectName} ($start)' : a.subjectName;
+        })
+        .join('\n');
+  }
+
   pw.Widget _buildHalfPageCard({
     required Student student,
     required String className,
@@ -2111,19 +2294,7 @@ class _GenerateAdmitCardScreenState extends State<GenerateAdmitCardScreen> {
 
     // Sort subjects within each day by start time
     for (final key in groupedByDate.keys) {
-      groupedByDate[key]!.sort((a, b) {
-        if (a.startTime == null && b.startTime == null) return 0;
-        if (a.startTime == null) return 1;
-        if (b.startTime == null) return -1;
-
-        final dtA = DateTime.tryParse(a.startTime!);
-        final dtB = DateTime.tryParse(b.startTime!);
-
-        if (dtA != null && dtB != null) {
-          return dtA.compareTo(dtB);
-        }
-        return a.startTime!.compareTo(b.startTime!);
-      });
+      _sortAssignmentsByTime(groupedByDate[key]!);
     }
 
     final dateKeys = groupedByDate.keys.toList();
@@ -2132,25 +2303,9 @@ class _GenerateAdmitCardScreenState extends State<GenerateAdmitCardScreen> {
     // 4-column layout: Date | Subject(Time) | Date | Subject(Time)
     // Two date-groups per table row. Cells: pw.Padding → pw.Text only.
     pw.Widget scheduleTable() {
-      // Helper: format "9:00 AM" from a raw datetime or time string
-      String formatTime(String? raw) {
-        if (raw == null || raw.isEmpty) return '';
-        final dt = DateTime.tryParse(raw);
-        if (dt != null) return DateFormat('h:mm a').format(dt);
-        return raw;
-      }
-
       // Helper: build "SubjectName (start time)\n..." for a list of assignments
-      String subjectLines(List<ExamAssignment> items) {
-        return items
-            .map((a) {
-              final start = formatTime(a.startTime);
-              return start.isNotEmpty
-                  ? '${a.subjectName} ($start)'
-                  : a.subjectName;
-            })
-            .join('\n');
-      }
+      String subjectLines(List<ExamAssignment> items) =>
+          _formatHalfPageSubjectLines(items);
 
       if (subjects.isEmpty) {
         return pw.Padding(
@@ -2422,7 +2577,7 @@ class _GenerateAdmitCardScreenState extends State<GenerateAdmitCardScreen> {
                         pw.SizedBox(width: 16),
                         _classicField(
                           'Class',
-                          '$className – $sectionName',
+                          '$className - $sectionName',
                           primary: primary,
                         ),
                       ],
@@ -2500,7 +2655,7 @@ class _GenerateAdmitCardScreenState extends State<GenerateAdmitCardScreen> {
                             ),
                           ),
                           child: BanglaTextRenderer.cachedWidget(
-                            '${DateFormat('dd MMM yy').format(widget.exam.startDate!)} – ${DateFormat('dd MMM yy').format(widget.exam.endDate ?? widget.exam.startDate!)}',
+                            '${DateFormat('dd MMM yy').format(widget.exam.startDate!)} - ${DateFormat('dd MMM yy').format(widget.exam.endDate ?? widget.exam.startDate!)}',
                             textAlign: pw.TextAlign.center,
                             style: pw.TextStyle(
                               fontSize: 6,
@@ -2513,7 +2668,7 @@ class _GenerateAdmitCardScreenState extends State<GenerateAdmitCardScreen> {
                         pw.FittedBox(
                           fit: pw.BoxFit.scaleDown,
                           child: BanglaTextRenderer.cachedWidget(
-                            'Morning: 9:00 AM - 12:00 PM • Evening: 2:30 PM - 4:30 PM',
+                            'Morning: 9:00 AM - 12:00 PM | Evening: 2:30 PM - 4:30 PM',
                             textAlign: pw.TextAlign.center,
                             style: const pw.TextStyle(
                               fontSize: 5.5,
